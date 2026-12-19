@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Publish/replace GitHub Release asset (bondhu.ai.apk + version.json)'
+        description: 'Publish/replace GitHub Release asset'
         required: false
         type: boolean
         default: false
@@ -25,7 +25,6 @@ permissions:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -33,49 +32,33 @@ jobs:
       - name: Inspect Repo & Extract Android ZIP if Needed
         shell: bash
         run: |
-          echo "=== Repository root structure ==="
-          ls -la
-          EXISTING=$(find . -maxdepth 5 -not -path "./.git/*" -not -path "./node_modules/*" \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -print -quit)
+          EXISTING=$(find . -maxdepth 5 -not -path './.git/*' -not -path './node_modules/*' \( -name settings.gradle.kts -o -name settings.gradle \) -print -quit)
           if [ -z "$EXISTING" ]; then
-            echo "No extracted settings.gradle(.kts) found. Searching for Android project ZIP archive..."
-            ZIP_COUNT=0
             mkdir -p ci-extracted
+            count=0
             while IFS= read -r -d '' zfile; do
-              ZIP_COUNT=$((ZIP_COUNT + 1))
-              echo "Extracting ZIP: $zfile"
-              if command -v unzip >/dev/null 2>&1; then
-                unzip -oq "$zfile" -d "ci-extracted/pkg_${ZIP_COUNT}"
-              else
-                python3 -m zipfile -e "$zfile" "ci-extracted/pkg_${ZIP_COUNT}"
-              fi
-            done < <(find . -maxdepth 4 -not -path "./.git/*" -not -path "./node_modules/*" -name "*.zip" -print0)
-            if [ "$ZIP_COUNT" -eq 0 ]; then
-              echo "ERROR: Neither extracted Gradle project nor any .zip archive was found in repository."
-              exit 1
-            fi
+              count=$((count + 1))
+              unzip -oq "$zfile" -d "ci-extracted/pkg_${count}"
+            done < <(find . -maxdepth 4 -not -path './.git/*' -not -path './node_modules/*' -name '*.zip' -print0)
+            [ "$count" -gt 0 ] || { echo 'ERROR: No Android project or ZIP found.'; exit 1; }
           fi
 
       - name: Locate Real Android Project Directory
         id: locate
         shell: bash
         run: |
-          FOUND_FILE=""
+          FOUND_FILE=''
           while IFS= read -r -d '' candidate; do
-            cand_dir=$(dirname "$candidate")
-            if [ -f "$cand_dir/build.gradle.kts" ] || [ -f "$cand_dir/build.gradle" ] || [ -f "$cand_dir/app/build.gradle.kts" ] || [ -f "$cand_dir/app/build.gradle" ]; then
+            d=$(dirname "$candidate")
+            if [ -f "$d/build.gradle.kts" ] || [ -f "$d/build.gradle" ] || [ -f "$d/app/build.gradle.kts" ] || [ -f "$d/app/build.gradle" ]; then
               FOUND_FILE="$candidate"
               break
             fi
-          done < <(find . -maxdepth 6 -not -path "./.git/*" -not -path "./node_modules/*" \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -print0)
-
-          if [ -z "$FOUND_FILE" ]; then
-            echo "ERROR: Android project (settings.gradle / settings.gradle.kts with build.gradle) not found."
-            exit 1
-          fi
-
+          done < <(find . -maxdepth 7 -not -path './.git/*' -not -path './node_modules/*' \( -name settings.gradle.kts -o -name settings.gradle \) -print0)
+          [ -n "$FOUND_FILE" ] || { echo 'ERROR: Android Gradle project not found.'; exit 1; }
           PROJECT_DIR=$(dirname "$FOUND_FILE")
           PROJECT_DIR="${PROJECT_DIR#./}"
-          echo "Detected Android project directory: $PROJECT_DIR"
+          echo "Detected project: $PROJECT_DIR"
           echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Read Permanent Version & Package Metadata
@@ -83,39 +66,18 @@ jobs:
         shell: bash
         working-directory: ${{ steps.locate.outputs.dir }}
         run: |
-          if [ ! -f "version.properties" ]; then
-            echo "ERROR: version.properties not found in ${{ steps.locate.outputs.dir }}"
-            exit 1
-          fi
-          read_prop() {
-            grep -E "^$1=" version.properties | head -n 1 | cut -d'=' -f2- | tr -d '\r' | xargs
-          }
+          [ -f version.properties ] || { echo 'ERROR: version.properties missing.'; exit 1; }
+          read_prop() { grep -E "^$1=" version.properties | head -n 1 | cut -d= -f2- | tr -d '\r' | xargs; }
           APP_ID=$(read_prop APPLICATION_ID)
           VER_NAME=$(read_prop VERSION_NAME)
           VER_CODE=$(read_prop VERSION_CODE)
           APK_NAME=$(read_prop APK_FILE_NAME)
-
           APP_ID="${APP_ID:-com.bondhuai.assistant}"
           APK_NAME="${APK_NAME:-bondhu.ai.apk}"
-
-          if [ -z "$VER_NAME" ] || [ -z "$VER_CODE" ]; then
-            echo "ERROR: VERSION_NAME or VERSION_CODE missing in version.properties"
-            exit 1
-          fi
-          if [ "$APP_ID" != "com.bondhuai.assistant" ]; then
-            echo "ERROR: Permanent package name mismatch! Expected com.bondhuai.assistant, got $APP_ID"
-            exit 1
-          fi
-          if [ "$APK_NAME" != "bondhu.ai.apk" ]; then
-            echo "ERROR: Permanent APK filename mismatch! Expected bondhu.ai.apk, got $APK_NAME"
-            exit 1
-          fi
-
-          echo "Package Name : $APP_ID"
-          echo "Version Name : $VER_NAME"
-          echo "Version Code : $VER_CODE"
-          echo "APK Filename : $APK_NAME"
-
+          [ -n "$VER_NAME" ] && [ -n "$VER_CODE" ] || { echo 'ERROR: Version metadata missing.'; exit 1; }
+          [ "$APP_ID" = 'com.bondhuai.assistant' ] || { echo "ERROR: Expected com.bondhuai.assistant, got $APP_ID"; exit 1; }
+          [ "$APK_NAME" = 'bondhu.ai.apk' ] || { echo "ERROR: Expected bondhu.ai.apk, got $APK_NAME"; exit 1; }
+          echo "Package: $APP_ID | Version: $VER_NAME ($VER_CODE) | APK: $APK_NAME"
           echo "app_id=$APP_ID" >> "$GITHUB_OUTPUT"
           echo "version_name=$VER_NAME" >> "$GITHUB_OUTPUT"
           echo "version_code=$VER_CODE" >> "$GITHUB_OUTPUT"
@@ -125,30 +87,26 @@ jobs:
         uses: actions/setup-java@v4
         with:
           java-version: '17'
-          distribution: 'temurin'
-          cache: 'gradle'
+          distribution: temurin
+          cache: gradle
           cache-dependency-path: |
             ${{ steps.locate.outputs.dir }}/**/*.gradle*
             ${{ steps.locate.outputs.dir }}/**/gradle-wrapper.properties
 
-      - name: Prepare Preinstalled Android SDK & Licenses
+      - name: Prepare Android SDK & Licenses
         shell: bash
         working-directory: ${{ steps.locate.outputs.dir }}
         run: |
           rm -f local.properties
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [ ! -d "$SDK_DIR" ] && [ -d "/usr/local/lib/android/sdk" ]; then
-            SDK_DIR="/usr/local/lib/android/sdk"
-          fi
-          echo "Using Android SDK at: $SDK_DIR"
+          [ -d "$SDK_DIR" ] || { echo "ERROR: Android SDK not found at $SDK_DIR"; exit 1; }
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
-
-          SDKMANAGER_BIN=$(find "$SDK_DIR/cmdline-tools" -maxdepth 3 -type f -name "sdkmanager" 2>/dev/null | sort -V | tail -n 1)
+          SDKMANAGER_BIN=$(find "$SDK_DIR/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)
           if [ -n "$SDKMANAGER_BIN" ]; then
             yes | "$SDKMANAGER_BIN" --licenses >/dev/null 2>&1 || true
             if [ ! -d "$SDK_DIR/platforms/android-35" ] || [ ! -d "$SDK_DIR/build-tools/35.0.0" ]; then
-              "$SDKMANAGER_BIN" --install "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+              "$SDKMANAGER_BIN" --install 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools'
             fi
           fi
 
@@ -156,18 +114,18 @@ jobs:
         shell: bash
         working-directory: ${{ steps.locate.outputs.dir }}
         run: |
-          if [ ! -f "gradlew" ] || [ ! -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
             if command -v gradle >/dev/null 2>&1; then
               gradle wrapper --gradle-version 8.7 --no-daemon
             else
-              echo "ERROR: gradlew or gradle/wrapper/gradle-wrapper.jar missing and system gradle unavailable."
+              echo 'ERROR: Gradle wrapper missing and system Gradle unavailable.'
               exit 1
             fi
           fi
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
 
-      - name: Decode Permanent Release Keystore (from GitHub Secrets)
+      - name: Decode Permanent Release Keystore
         id: signing
         shell: bash
         env:
@@ -179,25 +137,20 @@ jobs:
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
             KEYSTORE_FILE="$RUNNER_TEMP/bondhu-ai-release.jks"
             printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
-            if [ ! -s "$KEYSTORE_FILE" ]; then
-              echo "ERROR: Decoded keystore file is empty."
-              exit 1
-            fi
+            [ -s "$KEYSTORE_FILE" ] || { echo 'ERROR: Decoded keystore is empty.'; exit 1; }
             echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-            echo "Release signing keystore decoded successfully (stored only in RUNNER_TEMP)."
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+            echo 'Release keystore decoded.'
           else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            if [ "${{ github.event_name }}" != "pull_request" ]; then
-              echo "ERROR: Missing GitHub Secrets for permanent Release signing!"
-              echo "Required secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD"
-              echo "Refusing to build an unsigned or debug-signed Release APK (that would break future updates)."
+            echo 'ready=false' >> "$GITHUB_OUTPUT"
+            if [ "${{ github.event_name }}" != 'pull_request' ]; then
+              echo 'ERROR: Required signing secrets are missing.'
               exit 1
             fi
-            echo "Pull request without signing secrets: will run debug compile check only."
+            echo 'Pull request without signing secrets: debug compile only.'
           fi
 
-      - name: Build Signed Release APK (bondhu.ai.apk)
+      - name: Build Signed Release APK
         if: steps.signing.outputs.ready == 'true'
         shell: bash
         working-directory: ${{ steps.locate.outputs.dir }}
@@ -213,7 +166,7 @@ jobs:
             ./gradlew assembleRelease --no-daemon --stacktrace
           fi
 
-      - name: Verify Package Name, Version, Signature & Generate SHA-256 + version.json
+      - name: Verify APK & Generate Metadata
         if: steps.signing.outputs.ready == 'true'
         id: verify
         shell: bash
@@ -226,66 +179,84 @@ jobs:
           UPDATE_DOWNLOAD_URL: ${{ vars.UPDATE_DOWNLOAD_URL || secrets.UPDATE_DOWNLOAD_URL }}
           INPUT_RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
         run: |
+          set -euo pipefail
           mkdir -p release-output
           BUILT_APK="app/build/outputs/apk/release/$APK_NAME"
           if [ ! -f "$BUILT_APK" ]; then
-            BUILT_APK=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name "*.apk" | head -n 1)
+            BUILT_APK=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)
           fi
-          if [ -z "$BUILT_APK" ] || [ ! -f "$BUILT_APK" ]; then
-            echo "ERROR: Release APK not found!"
-            exit 1
-          fi
-
+          [ -n "$BUILT_APK" ] && [ -f "$BUILT_APK" ] || { echo 'ERROR: Release APK not found.'; exit 1; }
           OUT_APK="release-output/$APK_NAME"
           cp -f "$BUILT_APK" "$OUT_APK"
 
           BUILD_TOOLS_DIR=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
           APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
           AAPT2="$BUILD_TOOLS_DIR/aapt2"
+          [ -x "$APKSIGNER" ] || { echo "ERROR: apksigner missing: $APKSIGNER"; exit 1; }
+          [ -x "$AAPT2" ] || { echo "ERROR: aapt2 missing: $AAPT2"; exit 1; }
 
-          echo "=== Verifying APK Signature ==="
+          echo '=== Verifying APK Signature ==='
           CERT_INFO=$("$APKSIGNER" verify --verbose --print-certs "$OUT_APK")
           echo "$CERT_INFO"
-          CERT_SHA256=$(echo "$CERT_INFO" | grep -i "Signer #1 certificate SHA-256 digest:" | head -n 1 | awk -F': ' '{print $2}' | tr -d '[:space:]')
 
-          echo "=== Verifying Package Name, Version Name & Version Code ==="
+          # Supports both apksigner digest formats: value on same line or next line.
+          CERT_SHA256=$(printf '%s\n' "$CERT_INFO" | awk '
+            /certificate SHA-256 digest:/ {
+              value = $0
+              sub(/^.*certificate SHA-256 digest:[[:space:]]*/, "", value)
+              gsub(/[^0-9a-fA-F]/, "", value)
+              if (length(value) == 64) { print tolower(value); exit }
+              if (getline > 0) {
+                value = $0
+                gsub(/[^0-9a-fA-F]/, "", value)
+                if (length(value) == 64) { print tolower(value); exit }
+              }
+            }
+          ')
+          if ! printf '%s' "$CERT_SHA256" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo 'ERROR: Could not extract valid certificate SHA-256.'
+            echo "$CERT_INFO"
+            exit 1
+          fi
+
+          echo '=== Verifying Package & Version ==='
           BADGING=$("$AAPT2" dump badging "$OUT_APK" | head -n 1)
           echo "$BADGING"
-          echo "$BADGING" | grep -q "name='$EXPECTED_APP_ID'" || { echo "ERROR: applicationId mismatch!"; exit 1; }
-          echo "$BADGING" | grep -q "versionCode='$EXPECTED_VERSION_CODE'" || { echo "ERROR: versionCode mismatch!"; exit 1; }
-          echo "$BADGING" | grep -q "versionName='$EXPECTED_VERSION_NAME'" || { echo "ERROR: versionName mismatch!"; exit 1; }
+          echo "$BADGING" | grep -Fq "name='$EXPECTED_APP_ID'" || { echo 'ERROR: applicationId mismatch.'; exit 1; }
+          echo "$BADGING" | grep -Fq "versionCode='$EXPECTED_VERSION_CODE'" || { echo 'ERROR: versionCode mismatch.'; exit 1; }
+          echo "$BADGING" | grep -Fq "versionName='$EXPECTED_VERSION_NAME'" || { echo 'ERROR: versionName mismatch.'; exit 1; }
 
           SHA256=$(sha256sum "$OUT_APK" | awk '{print $1}')
           printf '%s  %s\n' "$SHA256" "$APK_NAME" > "release-output/$APK_NAME.sha256"
-          echo "APK SHA-256 : $SHA256"
-          echo "Cert SHA-256: $CERT_SHA256"
-
           DOWNLOAD_URL="${UPDATE_DOWNLOAD_URL:-https://github.com/${{ github.repository }}/releases/latest/download/$APK_NAME}"
           export SHA256 CERT_SHA256 DOWNLOAD_URL
+          # These shell variables must be exported for the Python metadata step.
+          export EXPECTED_APP_ID EXPECTED_VERSION_NAME EXPECTED_VERSION_CODE APK_NAME
+
           python3 - <<'PYEOF'
           import json, os
-          notes = os.environ.get("INPUT_RELEASE_NOTES", "").strip()
-          if not notes and os.path.exists("version.json"):
+          notes = os.environ.get('INPUT_RELEASE_NOTES', '').strip()
+          if not notes and os.path.exists('version.json'):
               try:
-                  with open("version.json", "r", encoding="utf-8") as f:
-                      notes = json.load(f).get("release_notes", "")
+                  with open('version.json', encoding='utf-8') as f:
+                      notes = json.load(f).get('release_notes', '')
               except Exception:
-                  notes = ""
+                  notes = ''
           if not notes:
               notes = f"Bondhu AI Release {os.environ['EXPECTED_VERSION_NAME']}"
           payload = {
-              "latest_version": os.environ["EXPECTED_VERSION_NAME"],
-              "versionCode": int(os.environ["EXPECTED_VERSION_CODE"]),
-              "packageName": os.environ["EXPECTED_APP_ID"],
-              "apkFileName": os.environ["APK_NAME"],
-              "download_url": os.environ["DOWNLOAD_URL"],
-              "sha256": os.environ["SHA256"],
-              "signing_cert_sha256": os.environ.get("CERT_SHA256", ""),
-              "release_notes": notes,
+              'latest_version': os.environ['EXPECTED_VERSION_NAME'],
+              'versionCode': int(os.environ['EXPECTED_VERSION_CODE']),
+              'packageName': os.environ['EXPECTED_APP_ID'],
+              'apkFileName': os.environ['APK_NAME'],
+              'download_url': os.environ['DOWNLOAD_URL'],
+              'sha256': os.environ['SHA256'],
+              'signing_cert_sha256': os.environ['CERT_SHA256'],
+              'release_notes': notes,
           }
-          with open("release-output/version.json", "w", encoding="utf-8") as f:
+          with open('release-output/version.json', 'w', encoding='utf-8') as f:
               json.dump(payload, f, ensure_ascii=False, indent=2)
-          release_md = f"""## Bondhu AI {payload['latest_version']} (versionCode {payload['versionCode']})
+          body = f"""## Bondhu AI {payload['latest_version']} (versionCode {payload['versionCode']})
 
           - **Package Name:** `{payload['packageName']}`
           - **APK Filename:** `{payload['apkFileName']}`
@@ -297,21 +268,21 @@ jobs:
 
           > পুরোনো Bondhu AI অ্যাপ Uninstall না করেই সরাসরি এই `bondhu.ai.apk` ফাইলটি Update হিসেবে ইনস্টল করতে পারবেন।
           """
-          with open("release-output/RELEASE_BODY.md", "w", encoding="utf-8") as f:
-              f.write(release_md)
+          with open('release-output/RELEASE_BODY.md', 'w', encoding='utf-8') as f:
+              f.write(body)
           print(json.dumps(payload, ensure_ascii=False, indent=2))
           PYEOF
-
-          cat "release-output/RELEASE_BODY.md" >> "$GITHUB_STEP_SUMMARY"
+          cat release-output/RELEASE_BODY.md >> "$GITHUB_STEP_SUMMARY"
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "cert_sha256=$CERT_SHA256" >> "$GITHUB_OUTPUT"
 
-      - name: PR Debug Compile Check (when signing secrets unavailable)
+      - name: PR Debug Compile Check
         if: steps.signing.outputs.ready == 'false' && github.event_name == 'pull_request'
         shell: bash
         working-directory: ${{ steps.locate.outputs.dir }}
         run: ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Upload Signed Release Artifacts (bondhu.ai.apk + sha256 + version.json)
+      - name: Upload Signed Release Artifacts
         if: steps.signing.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
